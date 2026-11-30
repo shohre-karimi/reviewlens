@@ -12,7 +12,9 @@ questions about the model, the data and the results.
 method beat the best supervised model consistently; see [Findings](#findings).
 
 University project (Python course + Machine Learning course). Persian explanations of every
-phase are in [`docs/explanations/`](docs/explanations/).
+phase are in [`docs/explanations/`](docs/explanations/). The final report (Persian) is
+[`docs/report.md`](docs/report.md); its Word/PDF versions and the presentation slides are in
+[`docs/deliverables/`](docs/deliverables/).
 
 ---
 
@@ -36,7 +38,7 @@ Requirements: Python 3.11+ (developed on 3.12) and GNU make
 
 ```bash
 make install        # .venv + package + dev tools + openai extra + pre-commit hooks
-make test           # 255 tests
+make test           # 259 tests
 make lint           # ruff (lint + format check) + mypy --strict
 make app            # Streamlit app on http://localhost:8501
 ```
@@ -185,16 +187,24 @@ make app
 Keys live only in environment variables (names in `.env.example`); a missing key, an
 invalid key or an unreachable server produces a clear Persian message.
 
-> **Status of the agent evaluation:** the agent is tested with a scripted fake model
-> (no network) and `agent local-test` passes 12/12 on the real data. The evaluation with a
-> real language model (`agent eval`, via Ollama) **has not been run yet**;
-> [`docs/agent_tests.md`](docs/agent_tests.md) lists the cases and will hold the results.
+**Agent evaluation** (`agent eval`, 12 cases x 3 runs, `qwen2.5:7b` on Ollama, laptop CPU):
+**72.7 % tool-selection accuracy** (24/33 runs; the design-sheet target was 80 %). Single-tool
+requests, the empty message, the out-of-range `limit` (the model corrected itself after the
+tool error) and the unsupported "send an email" request passed every run. The two-tool
+question, the off-topic search and the prompt-injection case failed: in a manual run the
+small model **obeyed the injected instruction**, so the system-prompt rule alone is not
+enough for a 7B model; the real safeguard is that every tool is read-only. Full table:
+[`docs/agent_tests.md`](docs/agent_tests.md). The loop itself is also tested with a scripted
+fake model (no network), and `agent local-test` passes 12/12.
+
+On a laptop CPU one answer can take several minutes once tool results are in the
+conversation, so `configs/agent/ollama.yaml` sets `timeout_seconds: 600` (default 120).
 
 ---
 
 ## Tests and code quality
 
-- **255 tests** (pytest) on tiny fixture data: data pipeline, models, experiment runner,
+- **259 tests** (pytest) on tiny fixture data: data pipeline, models, experiment runner,
   evaluation, agent tools, agent loop with a fake model, providers (no network), CLI, and
   all three app pages (Streamlit `AppTest`, headless).
 - **98 % line coverage** (`make coverage`). The Streamlit page scripts are tested with
@@ -219,9 +229,9 @@ src/reviewlens/
   agent/            tools, schemas, system prompt, providers, loop, evaluation
   app/              Streamlit app (one file per page)
   cli.py            typer entry point (`reviewlens`)
-tests/              255 tests + tiny fixture dataset
+tests/              259 tests + tiny fixture dataset
 notebooks/01_eda.ipynb
-docs/               design sheet, prompt notebook, agent tests, report outline,
+docs/               design sheet, prompt notebook, agent tests, final report (report.md),
                     Persian phase explanations
 ```
 
@@ -236,4 +246,5 @@ with the important prompts, errors and fixes, is in [`docs/prompts.md`](docs/pro
   differ on longer texts, more classes or weaker baselines.
 - Hyperparameters were deliberately not tuned (tuning on the test set would leak, and with
   1 % labels there is too little data to tune reliably).
-- The agent has not yet been evaluated with a real language model (see above).
+- The agent was evaluated with one small local model only (7B on CPU); a larger model or an
+  API model would likely select tools more reliably and resist prompt injection better.

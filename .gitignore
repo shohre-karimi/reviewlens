@@ -29,3 +29,6 @@ htmlcov/
 .ipynb_checkpoints/
 .vscode/
 .idea/
+
+# Browser automation output (screenshots taken while testing the app)
+.playwright-mcp/
