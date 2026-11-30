@@ -6,3 +6,9 @@
 agent:
   provider: openai_compatible
   openai_base_url: http://localhost:11434/v1
+  # With the default sampling, qwen2.5:7b sometimes wrote a stray token before its tool call
+  # and Ollama returned the call as plain text (1 of 3 tries); with 0 it was correct 3 of 3.
+  temperature: 0
+  # On a laptop CPU, reading five long reviews returned by search_reviews took qwen2.5:7b
+  # more than 120 s, and the request was cut off. 10 minutes leaves enough room.
+  timeout_seconds: 600

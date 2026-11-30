@@ -29,7 +29,7 @@ from reviewlens.config import AgentConfig
 logger = logging.getLogger(__name__)
 
 DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
-REQUEST_TIMEOUT_SECONDS = 120.0  # local models on a laptop CPU can be slow
+REQUEST_TIMEOUT_SECONDS = 120.0  # default; configurable as agent.timeout_seconds
 
 # --------------------------------------------------------------------------- conversation
 
@@ -90,7 +90,15 @@ class LLMClient(Protocol):
 # --------------------------------------------------------------------------- errors
 
 ErrorKind = Literal[
-    "missing_key", "auth", "connection", "rate_limit", "refusal", "truncated", "config", "api"
+    "missing_key",
+    "auth",
+    "connection",
+    "timeout",
+    "rate_limit",
+    "refusal",
+    "truncated",
+    "config",
+    "api",
 ]
 
 PERSIAN_ERRORS: dict[str, str] = {
@@ -99,6 +107,8 @@ PERSIAN_ERRORS: dict[str, str] = {
     "auth": "کلید API نامعتبر است یا اجازه‌ی دسترسی ندارد. کلید را بررسی کنید.",
     "connection": "اتصال به سرویس مدل زبانی برقرار نشد. اینترنت را بررسی کنید؛ "
     "اگر از Ollama استفاده می‌کنید، مطمئن شوید که اجرا شده است.",
+    "timeout": "مدل زبانی در زمان مجاز پاسخ نداد. اگر از مدل محلی استفاده می‌کنید، زمان انتظار "
+    "(agent.timeout_seconds) را بیشتر کنید یا سؤال کوتاه‌تری بپرسید.",
     "rate_limit": "تعداد درخواست‌ها از حد مجاز گذشته است. کمی بعد دوباره امتحان کنید.",
     "refusal": "مدل زبانی به این درخواست پاسخ نداد. لطفاً سؤال را به شکل دیگری بپرسید.",
     "truncated": "پاسخ مدل نیمه‌کاره ماند (محدودیت طول پاسخ). سؤال کوتاه‌تری بپرسید.",
@@ -142,14 +152,21 @@ _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 class AnthropicClient:
     """Claude through the official SDK (Messages API with client-side tools)."""
 
-    def __init__(self, model: str, max_tokens: int, api_key: str | None = None) -> None:
+    def __init__(
+        self,
+        model: str,
+        max_tokens: int,
+        api_key: str | None = None,
+        timeout: float = REQUEST_TIMEOUT_SECONDS,
+    ) -> None:
         import anthropic
 
         self._anthropic = anthropic
         self.model = model
         self.max_tokens = max_tokens
+        self.timeout = timeout
         # api_key=None lets the SDK find credentials itself (ANTHROPIC_API_KEY, ...).
-        self._client = anthropic.Anthropic(api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS)
+        self._client = anthropic.Anthropic(api_key=api_key, timeout=timeout)
 
     @staticmethod
     def _to_messages(history: Sequence[Turn]) -> list[dict[str, Any]]:
@@ -213,7 +230,9 @@ class AnthropicClient:
             raise ProviderError("rate_limit") from error
         except anthropic.APIStatusError as error:
             raise ProviderError("api", str(error.status_code)) from error
-        except anthropic.APIConnectionError as error:  # also covers timeouts
+        except anthropic.APITimeoutError as error:  # a subclass of APIConnectionError
+            raise ProviderError("timeout") from error
+        except anthropic.APIConnectionError as error:
             raise ProviderError("connection") from error
         except TypeError as error:  # the SDK's "no credentials found" error
             if "authentication" in str(error).lower():
@@ -236,7 +255,13 @@ class OpenAICompatibleClient:
     """OpenAI Chat Completions format: works with OpenAI and with Ollama's /v1 endpoint."""
 
     def __init__(
-        self, model: str, max_tokens: int, base_url: str | None, api_key: str | None
+        self,
+        model: str,
+        max_tokens: int,
+        base_url: str | None,
+        api_key: str | None,
+        temperature: float | None = None,
+        timeout: float = REQUEST_TIMEOUT_SECONDS,
     ) -> None:
         try:
             import openai
@@ -245,9 +270,9 @@ class OpenAICompatibleClient:
         self._openai = openai
         self.model = model
         self.max_tokens = max_tokens
-        self._client = openai.OpenAI(
-            api_key=api_key, base_url=base_url, timeout=REQUEST_TIMEOUT_SECONDS
-        )
+        self.temperature = temperature
+        self.timeout = timeout
+        self._client = openai.OpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
 
     @staticmethod
     def _to_messages(system: str, history: Sequence[Turn]) -> list[dict[str, Any]]:
@@ -283,8 +308,13 @@ class OpenAICompatibleClient:
         self, system: str, history: Sequence[Turn], tools: Sequence[ToolSpec]
     ) -> LLMResponse:
         openai = self._openai
+        # Only sent when set: some hosted models accept only their default temperature.
+        extra: dict[str, Any] = {}
+        if self.temperature is not None:
+            extra["temperature"] = self.temperature
         try:
             response = self._client.chat.completions.create(
+                **extra,
                 model=self.model,
                 max_tokens=self.max_tokens,
                 messages=self._to_messages(system, history),  # type: ignore[arg-type]
@@ -308,7 +338,9 @@ class OpenAICompatibleClient:
             raise ProviderError("rate_limit") from error
         except openai.APIStatusError as error:
             raise ProviderError("api", str(error.status_code)) from error
-        except openai.APIConnectionError as error:  # also covers timeouts
+        except openai.APITimeoutError as error:  # a subclass of APIConnectionError
+            raise ProviderError("timeout") from error
+        except openai.APIConnectionError as error:
             raise ProviderError("connection") from error
 
         choice = response.choices[0]
@@ -333,7 +365,7 @@ def create_client(cfg: AgentConfig, api_key: str | None = None) -> LLMClient:
     """
     if cfg.provider == "anthropic":
         model = os.environ.get("ANTHROPIC_MODEL") or DEFAULT_ANTHROPIC_MODEL
-        return AnthropicClient(model, cfg.max_tokens, api_key=api_key)
+        return AnthropicClient(model, cfg.max_tokens, api_key=api_key, timeout=cfg.timeout_seconds)
 
     model = os.environ.get("OPENAI_MODEL", "")
     if not model:
@@ -343,4 +375,11 @@ def create_client(cfg: AgentConfig, api_key: str | None = None) -> LLMClient:
         if cfg.openai_base_url is None:  # the real OpenAI API needs a key
             raise ProviderError("missing_key")
         key = "local"  # Ollama ignores the key, but the SDK requires a value
-    return OpenAICompatibleClient(model, cfg.max_tokens, cfg.openai_base_url, key)
+    return OpenAICompatibleClient(
+        model,
+        cfg.max_tokens,
+        cfg.openai_base_url,
+        key,
+        temperature=cfg.temperature,
+        timeout=cfg.timeout_seconds,
+    )

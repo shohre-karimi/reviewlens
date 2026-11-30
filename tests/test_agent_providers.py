@@ -146,8 +146,8 @@ def test_anthropic_other_type_errors_are_not_hidden() -> None:
 def _sdk_error(sdk: Any, name: str, status: int = 0) -> Exception:
     """A real SDK exception, built the way the SDK builds it from an HTTP response."""
     request = httpx2.Request("POST", "http://test.invalid/v1/messages")
-    if name == "APIConnectionError":
-        return sdk.APIConnectionError(request=request)  # type: ignore[no-any-return]
+    if name in ("APIConnectionError", "APITimeoutError"):
+        return getattr(sdk, name)(request=request)  # type: ignore[no-any-return]
     response = httpx2.Response(status, request=request)
     return getattr(sdk, name)("error", response=response, body=None)  # type: ignore[no-any-return]
 
@@ -159,6 +159,8 @@ SDK_ERRORS = [
     ("RateLimitError", 429, "rate_limit"),
     ("InternalServerError", 500, "api"),
     ("APIConnectionError", 0, "connection"),
+    # A slow model is not a network problem: it gets its own message, not "check the internet".
+    ("APITimeoutError", 0, "timeout"),
 ]
 
 
@@ -229,6 +231,26 @@ def test_openai_parses_tool_calls_and_keeps_invalid_json_as_text() -> None:
     assert response.tool_calls[1].arguments == "{oops"  # run_tool will reject it
 
 
+def test_openai_sends_temperature_only_when_set() -> None:
+    sent: list[dict[str, Any]] = []
+    response = _choice("stop", "ok", [])
+
+    def create(**request: Any) -> Any:
+        sent.append(request)
+        return response
+
+    for temperature in (None, 0.0):
+        client = OpenAICompatibleClient(
+            "m", 100, "http://localhost:1/v1", "local", temperature=temperature
+        )
+        completions = SimpleNamespace(create=create)
+        client._client = SimpleNamespace(chat=SimpleNamespace(completions=completions))  # type: ignore[assignment]
+        client.complete("system", [UserTurn("q")], tool_specs())
+
+    assert "temperature" not in sent[0]
+    assert sent[1]["temperature"] == 0.0
+
+
 def test_openai_length_limit_is_an_error() -> None:
     client = _openai_client(_choice("length", "نیمه", []))
     with pytest.raises(ProviderError) as caught:
@@ -266,6 +288,12 @@ def test_factory_local_server_needs_no_key(monkeypatch: pytest.MonkeyPatch) -> N
     client = create_client(cfg)
     assert isinstance(client, OpenAICompatibleClient)
     assert client.model == "qwen2.5:7b"
+    assert client.temperature is None
+    assert client.timeout == 120.0
+    cfg = cfg.model_copy(update={"temperature": 0.0, "timeout_seconds": 600.0})
+    tuned = create_client(cfg)
+    assert tuned.temperature == 0.0  # type: ignore[attr-defined]
+    assert tuned.timeout == 600.0  # type: ignore[attr-defined]
 
 
 def test_factory_real_openai_needs_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
